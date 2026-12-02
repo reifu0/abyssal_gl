@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Abyssal Garden in OpenGL</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&display=swap" rel="stylesheet">
+<style>
+/* Layout: one reading column, reference tables inside it; deep-sea teal on a pale mist, flipped for dark. */
+:root {
+  --bg: #f1f7f8;
+  --panel: #e3eef0;
+  --ink: #0d2a33;
+  --muted: #4b6770;
+  --line: #c4d8dc;
+  --accent: #0b6f86;
+  --code-bg: #0d2a33;
+  --code-ink: #d6f0f5;
+  --good: #1d7a4a;
+  --warn: #9a5b00;
+  --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #09181d; --panel: #0f242b; --ink: #dcedf1; --muted: #8fb0b9; --line: #1d3a43;
+    --accent: #55c3d9; --code-bg: #04100f; --code-ink: #d6f0f5; --good: #5fd391; --warn: #e8b05c;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #09181d; --panel: #0f242b; --ink: #dcedf1; --muted: #8fb0b9; --line: #1d3a43;
+  --accent: #55c3d9; --code-bg: #04100f; --code-ink: #d6f0f5; --good: #5fd391; --warn: #e8b05c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.6 var(--body); }
+.wrap { max-width: 860px; margin: 0 auto; padding: 32px 20px 80px; }
+header { padding-bottom: 20px; border-bottom: 2px solid var(--ink); margin-bottom: 8px; }
+h1 { font: 700 clamp(30px, 6vw, 46px)/1.08 var(--display); margin: 0 0 10px; text-wrap: balance; letter-spacing: -0.01em; }
+.lede { font-size: 18px; color: var(--muted); max-width: 62ch; margin: 0; }
+h2 { font: 600 26px/1.2 var(--display); margin: 52px 0 14px; text-wrap: balance; }
+h3 { font: 600 17px/1.3 var(--body); margin: 28px 0 8px; }
+p { max-width: 68ch; margin: 0 0 14px; }
+a { color: var(--accent); }
+nav { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 16px 0 0; font-size: 14px; }
+code { font: 500 0.88em var(--mono); background: var(--panel); padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere; }
+.cmd { position: relative; margin: 10px 0 18px; }
+.cmd pre { margin: 0; padding: 14px 16px; padding-right: 76px; background: var(--code-bg); color: var(--code-ink); border-radius: 6px; overflow-x: auto; font: 400 13.5px/1.55 var(--mono); }
+.cmd pre .c { color: #6fa0ac; }
+.cmd button { position: absolute; top: 8px; right: 8px; font: 500 12px var(--body); color: var(--code-ink); background: transparent; border: 1px solid #34606b; border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+.cmd button:hover { background: #17414b; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tablewrap { overflow-x: auto; margin: 8px 0 20px; border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+th { background: var(--panel); font-weight: 600; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { white-space: nowrap; }
+td code { white-space: nowrap; }
+.note { border-left: 4px solid var(--accent); background: var(--panel); padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0; max-width: 72ch; }
+.note p:last-child { margin-bottom: 0; }
+.note.warn { border-left-color: var(--warn); }
+.pill { display: inline-block; font: 600 12px var(--body); padding: 1px 9px; border-radius: 99px; border: 1px solid currentColor; vertical-align: 1px; }
+.pill.good { color: var(--good); } .pill.warn { color: var(--warn); }
+ol.steps { padding-left: 22px; max-width: 70ch; } ol.steps li { margin-bottom: 8px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 22px 0 6px; }
+.fact { background: var(--panel); border-radius: 6px; padding: 14px 16px; }
+.fact b { display: block; font: 600 15px var(--display); margin-bottom: 4px; }
+.fact span { font-size: 14px; color: var(--muted); }
+footer { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>Abyssal Garden in OpenGL</h1>
+  <p class="lede">A native Linux port of the WebGPU underwater scene: why it was done, how it was done, and every way to build and run it.</p>
+  <nav aria-label="Sections">
+    <a href="#why">Why</a><a href="#how">How</a><a href="#build">Build</a><a href="#run">Run</a><a href="#flags">All flags</a><a href="#keys">Keys</a><a href="#shot">Test pictures</a><a href="#sea-rt">sea-rt</a><a href="#trouble">Troubleshooting</a>
+  </nav>
+</header>
+
+<div class="facts">
+  <div class="fact"><b>Same world</b><span>The generator and shaders are translated line by line; the random numbers come in the same order.</span></div>
+  <div class="fact"><b>OpenGL 4.5 + SDL2</b><span>A window of its own, mouse look, and procedural sound. No browser.</span></div>
+  <div class="fact"><b>Extras</b><span>Ultra level, sun glitter, solid rocks. All switchable.</span></div>
+</div>
+
+<h2 id="why">Why it was converted</h2>
+<p>The original Abyssal Garden (by Maksymilian Dendura, MIT licence) is one HTML file that draws everything with WebGPU. On the Ubuntu desktop (Ryzen 9 7950X with an RTX 5060 Ti) it showed a black picture in Firefox and Waterfox, with sound playing. The scene was not broken. The investigation went like this:</p>
+<div class="tablewrap"><table>
+  <thead><tr><th>Test</th><th>Result</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td>Official WebGPU triangle demo</td><td>Red triangle shown</td><td>WebGPU can display on this machine</td></tr>
+    <tr><td>Diagnostic page: read the finished frame back from the GPU</td><td>Frame is full of colour</td><td>The scene is drawn correctly; the picture does not reach the screen</td></tr>
+    <tr><td>No CSS effects, other alpha mode, fixed resolution, exact canvas size, no timestamps</td><td>All still black</td><td>Not a page, canvas or sizing problem</td></tr>
+    <tr><td>Ask for the low-power GPU, or any GPU</td><td>Scene appears, slowly</td><td>Drawing on the weak chip works</td></tr>
+    <tr><td><code>about:support</code></td><td>WebGL renderer: <code>AMD Ryzen 9 7950X (radeonsi)</code></td><td>The browser puts the screen on the CPU's built-in graphics</td></tr>
+    <tr><td><code>nvidia-smi</code></td><td>Driver 595 works, browser process on the card</td><td>The scene draws on the NVIDIA card, then cannot cross to the AMD chip</td></tr>
+    <tr><td>Windows machine</td><td>HTML file works</td><td>The scene itself is fine</td></tr>
+  </tbody>
+</table></div>
+<p>Conclusion: on Linux the browser's WebGPU could not hand a picture from the NVIDIA card to the chip that owns the screen. A native program has no such handover, so it was ported to OpenGL, which NVIDIA's Linux driver supports well.</p>
+<div class="note"><p>OpenGL inside a browser means WebGL2, which has no compute shaders. The seabed is sculpted by a compute shader, so the port is a native program using desktop OpenGL 4.5, not a web page.</p></div>
+
+<h2 id="how">How it was converted</h2>
+<p>The port lives in the <code>abyssal-gl/</code> folder next to the original and leaves it untouched.</p>
+<div class="tablewrap"><table>
+  <thead><tr><th>Original</th><th>Port</th><th>What changed</th></tr></thead>
+  <tbody>
+    <tr><td><code>math.js</code>, <code>world.js</code></td><td><code>src/gen.hpp</code></td><td>JavaScript to C++. Every random call sits in its own statement so the order matches, giving the same kelp, rocks, ship and whale tail.</td></tr>
+    <tr><td><code>shaders.js</code> (WGSL)</td><td><code>src/shaders.hpp</code> (GLSL)</td><td>Same formulas. <code>glClipControl</code> makes clip space and texture rows match WebGPU, so none of the maths had to change.</td></tr>
+    <tr><td><code>main.js</code>, <code>quality.js</code>, <code>dev.js</code></td><td><code>src/app.cpp</code></td><td>Passes, culling grid, camera, collision, automatic resolution, flight and benchmark.</td></tr>
+    <tr><td>Window and input</td><td><code>src/main_sdl.cpp</code></td><td>SDL2 window, mouse capture, keys, audio output.</td></tr>
+    <tr><td><code>audio.js</code> (Web Audio)</td><td><code>src/audio.hpp</code></td><td>Software synthesiser with the same layers and levels. Cheaper comb and all-pass reverb instead of a convolution.</td></tr>
+    <tr><td>(none)</td><td><code>src/main_shot.cpp</code></td><td>Renders still pictures to PNG without a window, for testing on machines with no GPU.</td></tr>
+  </tbody>
+</table></div>
+<h3>Where OpenGL needed a different approach</h3>
+<ul>
+  <li><b>Seabed:</b> the WGSL compute shader became a GLSL compute shader, run in slabs of 16 slices. The result can be cached in a file (<code>--cache</code>).</li>
+  <li><b>Instance offsets:</b> the culling draws runs of cells with <code>glDrawElementsInstancedBaseVertexBaseInstance</code>.</li>
+  <li><b>Timing:</b> GPU time comes from an OpenGL timer query.</li>
+  <li><b>Anti-aliasing:</b> a multisampled colour target resolved with a blit, and a multisampled depth texture read by the light shafts and the final pass.</li>
+</ul>
+<h3>Differences from the original</h3>
+<ul>
+  <li>No start menu: the controls are in the window title, and the detail level is a command-line option.</li>
+  <li>The level is not lowered automatically after a crash, and nothing is remembered between runs.</li>
+  <li>No touch controls.</li>
+  <li>Rocks and the whale tail are solid (<code>--soft-rocks</code> restores the original).</li>
+  <li>Optional extras not in the original: <code>--ultra</code> and <code>--sun</code>.</li>
+</ul>
+
+<h2 id="build">Build</h2>
+<p>You need a C++17 compiler, make, and SDL2. On Ubuntu or Debian:</p>
+<div class="cmd"><pre>sudo apt install build-essential libsdl2-dev
+cd abyssal-gl
+make</pre><button type="button" data-copy>Copy</button></div>
+<p>This produces <code>./abyssal</code>. The other build targets:</p>
+<div class="tablewrap"><table>
+  <thead><tr><th>Command</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td><code>make</code></td><td>The program <code>abyssal</code> (needs SDL2).</td></tr>
+    <tr><td><code>make shot</code></td><td><code>abyssal-shot</code>, the windowless picture renderer (needs EGL and zlib, not SDL2).</td></tr>
+    <tr><td><code>make clean</code></td><td>Removes the build output.</td></tr>
+    <tr><td><code>make CXXFLAGS="-O3 -std=c++17"</code></td><td>Override the compiler options.</td></tr>
+    <tr><td><code>make SDL_CFLAGS=… SDL_LIBS=…</code></td><td>Point at an SDL2 that <code>sdl2-config</code> does not find, for example one unpacked into your home folder.</td></tr>
+  </tbody>
+</table></div>
+<p>The computer needs a graphics driver with OpenGL 4.5 (NVIDIA, AMD or Intel from the last ten years). The program checks this at start and says so if it is missing.</p>
+
+<h2 id="run">Run</h2>
+<div class="cmd"><pre>./abyssal</pre><button type="button" data-copy>Copy</button></div>
+<p>The first line printed in the terminal names the graphics card in use. This matters on a computer with two graphics chips, such as a Ryzen with built-in graphics plus an NVIDIA card.</p>
+<h3>Choose the NVIDIA card</h3>
+<div class="cmd"><pre>__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia ./abyssal</pre><button type="button" data-copy>Copy</button></div>
+<p>If the first line still names the AMD chip, try this one instead:</p>
+<div class="cmd"><pre>__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json ./abyssal</pre><button type="button" data-copy>Copy</button></div>
+<h3>Example combinations</h3>
+<div class="cmd"><pre><span class="c"># the full scene, everything on, fullscreen</span>
+__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia ./abyssal --ultra --sun --fullscreen
+
+<span class="c"># a weaker computer</span>
+./abyssal --low --window 1280x720
+
+<span class="c"># measure the real speed (no vsync), then press H</span>
+./abyssal --no-vsync
+
+<span class="c"># keep the sculpted seabed in a file, so later starts skip that step</span>
+./abyssal --cache ~/abyssal-seabed.bin</pre><button type="button" data-copy>Copy</button></div>
+
+<h2 id="flags">All options</h2>
+<h3>abyssal</h3>
+<div class="tablewrap"><table>
+  <thead><tr><th>Option</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>--high</code></td><td>The full scene. This is the default.</td></tr>
+    <tr><td><code>--medium</code></td><td>Half the leaves, sparkles and pebbles; smaller rocks, sponges and corals cast no shadows.</td></tr>
+    <tr><td><code>--low</code></td><td>A quarter of the leaves, no anti-aliasing, coarser meshes, simpler lighting, 480p start.</td></tr>
+    <tr><td><code>--ultra</code></td><td>Beyond High: 8192 shadow map, 8x anti-aliasing, 16x texture filtering, 64 light-shaft steps, plants and rocks drawn 1.5 times as far, up to 4K. Falls back to smaller values if the card cannot do them.</td></tr>
+    <tr><td><code>--sun</code></td><td>Sun extra: finer surface ripples, sharper glittering sun seen from below, crisper caustics, slightly stronger light shafts. Toggle while running with <code>R</code>.</td></tr>
+    <tr><td><code>--soft-rocks</code></td><td>Loose rocks, boulders and the whale tail can be swum through, as in the original.</td></tr>
+    <tr><td><code>--fullscreen</code></td><td>Start in desktop fullscreen. <code>F11</code> toggles it.</td></tr>
+    <tr><td><code>--window WxH</code></td><td>Window size, for example <code>1920x1080</code>. Default 1600x900.</td></tr>
+    <tr><td><code>--no-sound</code></td><td>No audio device is opened.</td></tr>
+    <tr><td><code>--no-vsync</code></td><td>Do not wait for the monitor. Shows how fast the card really is.</td></tr>
+    <tr><td><code>--cache FILE</code></td><td>Store the sculpted seabed (about 84 MB) in FILE and reuse it next time.</td></tr>
+    <tr><td><code>--frames N</code></td><td>Quit after N frames. For testing.</td></tr>
+    <tr><td><code>--help</code></td><td>Print the usage line.</td></tr>
+  </tbody>
+</table></div>
+<p>The picture resolution and draw distance adjust themselves to hold the frame rate, as in the original. The <code>H</code> display shows both as percentages; 100% means the card has room to spare.</p>
+<h3>Environment variables</h3>
+<div class="tablewrap"><table>
+  <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>__NV_PRIME_RENDER_OFFLOAD=1</code> with <code>__GLX_VENDOR_LIBRARY_NAME=nvidia</code></td><td>Use the NVIDIA card on a two-GPU computer.</td></tr>
+    <tr><td><code>__EGL_VENDOR_LIBRARY_FILENAMES=…/10_nvidia.json</code></td><td>Alternative way to select NVIDIA.</td></tr>
+    <tr><td><code>ABYSSAL_GLDEBUG=1</code></td><td>Print OpenGL errors and warnings to the terminal.</td></tr>
+    <tr><td><code>SDL_VIDEODRIVER=offscreen</code>, <code>SDL_AUDIODRIVER=dummy</code></td><td>Run with no window or sound, for scripted tests.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="keys">Keys</h2>
+<div class="tablewrap"><table>
+  <thead><tr><th>Key</th><th>Action</th></tr></thead>
+  <tbody>
+    <tr><td>Click</td><td>Dive in: captures the mouse and starts the sound.</td></tr>
+    <tr><td>Mouse</td><td>Look around.</td></tr>
+    <tr><td><code>W A S D</code></td><td>Swim.</td></tr>
+    <tr><td><code>E</code> / <code>Q</code></td><td>Up / down.</td></tr>
+    <tr><td><code>Shift</code></td><td>Swim faster.</td></tr>
+    <tr><td><code>1</code> to <code>6</code></td><td>Jump to a viewpoint.</td></tr>
+    <tr><td><code>R</code></td><td>Sun extra on / off.</td></tr>
+    <tr><td><code>M</code></td><td>Sound on / off.</td></tr>
+    <tr><td><code>H</code></td><td>Stats in the window title: fps, worst frame, GPU time, resolution and draw distance.</td></tr>
+    <tr><td><code>F</code></td><td>Scripted one-minute flight.</td></tr>
+    <tr><td><code>B</code></td><td>The same flight as a benchmark. Prints average, 99th percentile and maximum frame and GPU times in the terminal.</td></tr>
+    <tr><td><code>F11</code></td><td>Fullscreen.</td></tr>
+    <tr><td><code>Esc</code></td><td>Release the mouse. Press again to quit.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="shot">Test pictures without a window</h2>
+<p><code>abyssal-shot</code> renders still frames to PNG files through EGL. It works on any OpenGL 4.5 driver, including Mesa's software renderer, so it runs inside a virtual machine with no GPU (slowly).</p>
+<div class="cmd"><pre>make shot
+./abyssal-shot --size 1280x720 --out shot            <span class="c"># shot-1.png … shot-6.png</span>
+./abyssal-shot --pose 2 --level 2 --time 35          <span class="c"># one viewpoint, Low, 35 s into the animation</span>
+./abyssal-shot --cam 0,-26,12,4.2,-10,7.5 --sun      <span class="c"># free camera: x,y,z, then the point to look at</span></pre><button type="button" data-copy>Copy</button></div>
+<div class="tablewrap"><table>
+  <thead><tr><th>Option</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>--level 0|1|2</code></td><td>High, Medium or Low.</td></tr>
+    <tr><td><code>--ultra</code>, <code>--sun</code>, <code>--light-shadow</code></td><td>Ultra level, sun extra, or shadows without the small rocks and corals (faster on software).</td></tr>
+    <tr><td><code>--size WxH</code></td><td>Picture size. Default 1280x720.</td></tr>
+    <tr><td><code>--pose N</code> or <code>--cam …</code></td><td>One viewpoint (1 to 6) or a free camera. Without either, all six viewpoints are written.</td></tr>
+    <tr><td><code>--time S</code></td><td>Seconds into the animation (default 20).</td></tr>
+    <tr><td><code>--out PREFIX</code></td><td>File name prefix.</td></tr>
+    <tr><td><code>--cache FILE</code></td><td>Reuse a stored seabed.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="sea-rt">The ray-tracing demo, sea-rt</h2>
+<p>A separate, small Vulkan program in <code>sea-rt/</code>: sunlight through moving waves onto a sandy floor. For each visible sand point the GPU shoots a bundle of rays up to the water surface (a triangle mesh in a ray-tracing acceleration structure, rebuilt every frame), bends each ray by the wave it hits, and counts how well it then points at the sun.</p>
+<div class="cmd"><pre>sudo apt install build-essential libsdl2-dev libvulkan-dev
+cd sea-rt &amp;&amp; make
+./sea-rt</pre><button type="button" data-copy>Copy</button></div>
+<div class="tablewrap"><table>
+  <thead><tr><th>Option</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>--samples N</code></td><td>Rays per side per sand point. Default 8 (64 rays). 12 is 2.25 times the work.</td></tr>
+    <tr><td><code>--speed F</code></td><td>Wave speed, 1 = real. Default 0.5.</td></tr>
+    <tr><td><code>--waves F</code></td><td>Wave strength.</td></tr>
+    <tr><td><code>--depth M</code></td><td>Water depth in metres. Default 5.</td></tr>
+    <tr><td><code>--scale F</code></td><td>Picture scale against the window, 0.1 to 2.</td></tr>
+    <tr><td><code>--gpu I</code></td><td>Pick a graphics device by the number printed at start.</td></tr>
+    <tr><td><code>--flat</code></td><td>No ray-tracing hardware: the same rays against a flat surface that carries only the wave slopes. Works on any Vulkan GPU.</td></tr>
+    <tr><td><code>--no-rt</code></td><td>Start with plain light instead of light through the waves.</td></tr>
+    <tr><td><code>--fullscreen</code></td><td>Start fullscreen.</td></tr>
+    <tr><td><code>--shot out.png</code></td><td>Write one picture without a window. With <code>--size</code>, <code>--pitch DEG</code>, <code>--time S</code>.</td></tr>
+  </tbody>
+</table></div>
+<p>Keys in the demo: <code>T</code> light through the waves on / off, <code>+</code> / <code>-</code> rays per point, <code>,</code> / <code>.</code> wave speed, <code>[</code> / <code>]</code> picture scale, <code>P</code> pause, <code>H</code> stats, <code>F11</code> fullscreen.</p>
+<p>It needs a GPU with Vulkan ray queries (NVIDIA RTX, AMD RX 6000 or newer, Intel Arc). To check what you have: <code>sudo apt install vulkan-tools</code>, then <code>vulkaninfo --summary</code>. Ray tracing is never on by itself; a program must ask for it, and this demo does.</p>
+<p>The compiled shaders are included. After editing <code>src/trace.comp</code>, run <code>make shader</code> (needs <code>glslang-tools</code>) and then <code>make</code>.</p>
+
+<h2 id="trouble">Troubleshooting</h2>
+<div class="tablewrap"><table>
+  <thead><tr><th>Symptom</th><th>Try</th></tr></thead>
+  <tbody>
+    <tr><td>First line names the AMD chip, about 10 fps</td><td>Start with the NVIDIA variables above.</td></tr>
+    <tr><td>"this scene needs OpenGL 4.5"</td><td>Update the graphics driver. Check with <code>glxinfo | grep "OpenGL version"</code> (package <code>mesa-utils</code>).</td></tr>
+    <tr><td>Build says <code>SDL.h</code> not found</td><td>Install <code>libsdl2-dev</code>.</td></tr>
+    <tr><td>Starts slowly every time</td><td>Use <code>--cache FILE</code>: the seabed is then computed once.</td></tr>
+    <tr><td>Stutters on a weak card</td><td>Use <code>--medium</code> or <code>--low</code>, or a smaller <code>--window</code>.</td></tr>
+    <tr><td>Fps stuck at 60 or 30</td><td>That is vsync. Try <code>--no-vsync</code> to see the real rate.</td></tr>
+    <tr><td>Stuck in or passing through a rock</td><td>Report where (nearest viewpoint number). Rocks are treated as balls, so edges are approximate.</td></tr>
+    <tr><td>sea-rt: "no GPU here can do Vulkan ray tracing"</td><td>Run <code>./sea-rt --flat</code>.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>What was tested</h2>
+<p><span class="pill good">Tested</span> All six viewpoints at High, and viewpoint 4 at Medium and Low, rendered with Mesa's software renderer and compared with the original's screenshots. Ultra and sun extra as still pictures. Collision in simulated swims. Sound levels offline. On the real desktop: window, mouse look, swimming, rock collision, Ultra at 60 to 65 fps with 150% view distance, the benchmark, and the sea-rt demo with hardware ray tracing at 59 to 60 fps.</p>
+<p><span class="pill warn">Not tested</span> Touch input does not exist. Behaviour on AMD and Intel GPUs, other desktops and Wayland-only setups has not been tried.</p>
+
+<footer>
+  <p>Original Abyssal Garden by Maksymilian Dendura, MIT licence. The port keeps the licence file and the copyright notice.</p>
+</footer>
+</div>
+<script>
+document.querySelectorAll('.cmd button[data-copy]').forEach(function (b) {
+  b.addEventListener('click', function () {
+    var t = b.parentElement.querySelector('pre').innerText;
+    var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1400); };
+    try { navigator.clipboard.writeText(t).then(done, function () { b.textContent = 'Select text'; }); } catch (e) { b.textContent = 'Select text'; }
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,135 @@
+// Sea floor caustics, ray traced (Vulkan ray queries).
+// One compute shader draws the whole picture: a ray per pixel from the camera, and from every visible point of the
+// sand S x S rays up to the water surface (a triangle mesh in a ray tracing acceleration structure, rebuilt every
+// frame as the waves move). Each of those rays is bent by the wave it hits, as light is on its way down, and counts
+// by how well it then points at the sun: where the waves focus many of them, the sand is bright.
+#version 460
+// Built twice: with RQ defined (hardware ray tracing against the wave mesh) and without (the same rays against a
+// flat surface that only has the waves' slopes: no ray tracing hardware needed, see src/main.cpp).
+#ifdef RQ
+#extension GL_EXT_ray_query : require
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+#ifdef RQ
+layout(binding = 0) uniform accelerationStructureEXT tlas;
+#endif
+layout(binding = 1, rgba8) uniform writeonly image2D img;
+layout(binding = 2) uniform U {
+  vec4 cam;      // xyz camera position, w time
+  vec4 right;    // xyz, w tan(half fov) * aspect
+  vec4 up;       // xyz, w tan(half fov)
+  vec4 fwd;      // xyz, w frame number
+  vec4 sun;      // xyz direction to the sun, w sun radius (radians, widened for a smooth result)
+  vec4 p1;       // x depth of the sand, y samples per side S, z cone half angle (tan), w exposure
+  vec4 p2;       // x 1: ray tracing on, 0: flat light for comparison, y sharpness of the sun seen from below
+  vec4 wa[12];   // waves: xy direction, z wave number k, w amplitude
+  vec4 wb[12];   // waves: x angular speed, y phase
+} u;
+
+const float ETA = 1.33;                       // water
+const vec3 ABSORB = vec3(.115, .028, .020);   // per metre: red goes first
+const vec3 SCATTER = vec3(.004, .030, .040);  // colour the water itself adds per metre of view
+const vec3 SUNC = vec3(1.0, .96, .86) * 5.;
+const float PI = 3.14159265;
+
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))); }
+float h21(vec2 p) { vec3 q = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973)); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+
+// surface normal (pointing up) at xz: all 12 waves; the mesh carries the first 6, the rest are ripples too small for it
+vec3 waveN(vec2 p) {
+  vec2 g = vec2(0.);
+  for (int i = 0; i < 12; i++) {
+    float ph = u.wa[i].z * dot(u.wa[i].xy, p) - u.wb[i].x * u.cam.w + u.wb[i].y;
+    g += u.wa[i].xy * (u.wa[i].w * u.wa[i].z * cos(ph));
+  }
+  return normalize(vec3(-g.x, 1., -g.y));
+}
+// where a ray going up from under water meets the surface: the mesh, or past its edge the flat plane y = 0
+bool surface(vec3 o, vec3 d, out vec3 s) {
+#ifdef RQ
+  rayQueryEXT q;
+  rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xFF, o, .01, d, 400.);
+  while (rayQueryProceedEXT(q)) {}
+  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) { s = o + d * rayQueryGetIntersectionTEXT(q, true); return true; }
+#endif
+  if (d.y < 1e-4) return false;
+  s = o + d * (-o.y / d.y); return true;
+}
+// sunlight reaching point p on the sea floor, 1 = what a flat surface would let through
+float caustic(vec3 p, vec2 px) {
+  if (u.p2.x < .5) return 1.;
+  vec3 L = u.sun.xyz;
+  // the way sunlight travels under a flat surface, reversed: the middle of the cone of rays sent up
+  vec3 c = -refract(-L, vec3(0., 1., 0.), 1. / ETA);
+  vec3 t1 = normalize(cross(c, vec3(0., 0., 1.))), t2 = cross(c, t1);
+  int S = int(u.p1.y); float tanC = u.p1.z, sig = u.sun.w;
+  float rot = ign(px + u.fwd.w * 5.588) * 2. * PI, jx = ign(px.yx + 17. + u.fwd.w * 3.17), jy = ign(px + 41. + u.fwd.w * 7.31);
+  float cr = cos(rot), sr = sin(rot), sum = 0.;
+  for (int j = 0; j < S; j++) for (int i = 0; i < S; i++) {
+    // a jittered grid over the unit disk, turned by a different angle for every pixel and frame
+    vec2 q = (vec2(float(i) + jx, float(j) + jy) / float(S)) * 2. - 1.;
+    if (dot(q, q) > 1.) continue;
+    q = vec2(cr * q.x - sr * q.y, sr * q.x + cr * q.y) * tanC;
+    vec3 w = normalize(c + t1 * q.x + t2 * q.y), s;
+    if (!surface(p, w, s)) continue;
+    vec3 n = waveN(s.xz);
+    vec3 o = refract(w, -n, ETA);                       // out into the air
+    if (dot(o, o) < .5) continue;                       // total internal reflection: no sunlight comes this way
+    float co = max(dot(o, n), 0.), f = .02 + .98 * pow(1. - co, 5.);
+    float a = max(1. - dot(o, L), 0.);                  // ~ angle^2 / 2 away from the sun
+    float cw = dot(w, c);
+    sum += exp(-2. * a / (sig * sig)) * (1. - f) * cw * cw * cw;
+  }
+  // per sample solid angle, over what a flat surface gives: sun lobe (pi sig^2) squeezed by refraction
+  float cosW = c.y, cosA = L.y, J = ETA * ETA * cosW / cosA;
+  float dOmega = 4. * tanC * tanC / float(S * S);
+  return sum * dOmega * J / (PI * sig * sig) / (1. - (.02 + .98 * pow(1. - cosA, 5.)));
+}
+vec3 sky(vec3 d) {
+  vec3 c = mix(vec3(.55, .78, 1.), vec3(.16, .42, .95), pow(max(d.y, 0.), .6)) * 1.5;
+  float a = max(1. - dot(d, u.sun.xyz), 0.), s = u.p2.y;
+  return c + SUNC * (exp(-2. * a / (s * s)) * 60. + exp(-2. * a / (.14 * .14)) * .5);
+}
+// the sand at p, lit by `light` times the sun; ripples and grains come from the position
+vec3 sand(vec3 p, float light, float pathDown) {
+  float r = sin(p.x * 21. + sin(p.z * 3.1) * 1.7 + sin(p.z * .9 + p.x * .4) * 2.) * .5 + .5;
+  vec2 dn = vec2(cos(p.x * 21. + sin(p.z * 3.1) * 1.7), sin(p.z * 1.3 + p.x * .7)) * vec2(.16, .07);
+  vec3 n = normalize(vec3(-dn.x, 1., -dn.y));
+  float grain = h21(floor(p.xz * 260.)), spark = step(.985, grain) * 2.5;
+  vec3 alb = mix(vec3(.78, .68, .44), vec3(.97, .90, .66), .35 + .5 * r) * (.9 + .2 * h21(floor(p.xz * 90.)));
+  vec3 down = exp(-ABSORB * pathDown);
+  vec3 sunl = SUNC * down * light * (max(dot(n, u.sun.xyz), 0.) + spark * pow(light, 1.5) * .1);
+  vec3 amb = vec3(.34, .50, .56) * exp(-ABSORB * u.p1.x * .7) * (.6 + .4 * n.y);
+  return alb * (sunl * .32 + amb);
+}
+void main() {
+  ivec2 size = imageSize(img), ip = ivec2(gl_GlobalInvocationID.xy);
+  if (ip.x >= size.x || ip.y >= size.y) return;
+  vec2 px = vec2(ip) + .5, nd = vec2(px.x / float(size.x) * 2. - 1., 1. - px.y / float(size.y) * 2.);
+  vec3 ro = u.cam.xyz, rd = normalize(u.fwd.xyz + u.right.xyz * (nd.x * u.right.w) + u.up.xyz * (nd.y * u.up.w));
+  float depth = u.p1.x, dist; vec3 col;
+  float cosS = -refract(-u.sun.xyz, vec3(0., 1., 0.), 1. / ETA).y;   // how steeply sunlight comes down
+  if (rd.y < -1e-4) {
+    // the sea floor
+    dist = (-depth - ro.y) / rd.y; vec3 p = ro + rd * dist;
+    col = sand(p, caustic(p, px), depth / cosS);
+  } else {
+    // up: the surface from below
+    vec3 s;
+    if (!surface(ro, rd, s)) { s = ro + rd * 300.; }
+    dist = length(s - ro);
+    vec3 n = waveN(s.xz), o = refract(rd, -n, ETA);
+    float co = max(dot(-rd, -n), 0.), f = .02 + .98 * pow(1. - min(co * 1.6, 1.), 5.);
+    // the mirror: the sea floor seen in the underside of the surface (all there is outside the bright window)
+    vec3 r = reflect(rd, -n); vec3 refl = SCATTER / (SCATTER + ABSORB) * .9;
+    if (r.y < -.02) { float d2 = (-depth - s.y) / r.y; vec3 p2 = s + r * d2; refl = sand(p2, 1., depth / cosS) * exp(-(ABSORB + SCATTER) * d2) + SCATTER / (SCATTER + ABSORB) * (1. - exp(-(ABSORB + SCATTER) * d2)); }
+    col = dot(o, o) < .5 ? refl : mix(sky(o), refl, f);
+  }
+  // the water between: what is behind fades, the water's own colour comes in
+  vec3 ext = ABSORB + SCATTER, tr = exp(-ext * dist);
+  col = col * tr + SCATTER / ext * (1. - tr) * (.85 + .5 * max(rd.y, 0.));
+  col *= u.p1.w;
+  col = clamp((col * (2.51 * col + .03)) / (col * (2.43 * col + .59) + .14), 0., 1.);
+  col = pow(col, vec3(1. / 2.2)) + (ign(px) - .5) / 255.;
+  imageStore(img, ip, vec4(col, 1.));
+}
