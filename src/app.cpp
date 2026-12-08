@@ -85,7 +85,13 @@ static std::vector<GMesh> meshes;   // vertex / index data freed after upload, t
 struct Cells { std::vector<uint32_t> start; std::vector<float> lo, hi; int n = 0; };
 static Cells cTerrain, cChunk[NCHUNK], cProp[6], cBig, cBigF, cSmall;
 static int ranges[12][2];
-static GLuint timeQ[2]; static int timeQi = 0; static bool timeQused[2] = { false, false };
+// GPU time per frame from a ring of timer queries. A result arrives a few frames late (more when frames are fast), so
+// several queries are in flight; one still in flight is never reused, and every result is counted exactly once.
+static const int NQ = 8;
+static GLuint timeQ[NQ]; static int qHead = 0, qCount = 0; static bool qOn = false;
+static unsigned qGen[NQ], resGen = 0;   // resGen changes with the render size; older results do not steer the resolution
+static bool qBench[NQ];                 // the query belongs to a benchmark frame
+static bool isFlying = false, bench = false; static std::vector<float> logFrame, logGpu;
 
 // ---------------------------------------------------------------- camera state (the F array of main.js)
 static double CX, CY, CZ, YAW, PIT, FX, FY, FZ, RX, RZ, UXv, UYv, UZv, VX, VY, VZ, TIME, FLT, GPUMS, MX, MY, MZ;
@@ -321,7 +327,7 @@ static void targets() {
   const double s = std::min(1.0, std::sqrt(pix / ((double)DW * DH)));
   const int w = std::max(2, (int)jsround(DW * s) & ~1), h = std::max(2, (int)jsround(DH * s) & ~1);
   if (w == W && h == H) return;
-  dynN = dynGN = 0; dynG = 0; dynT = -300; // let the new size settle before measuring again
+  dynN = dynGN = 0; dynG = 0; dynT = -300; resGen++; // let the new size settle before measuring again
   W = w; H = h;
   if (tRes) {
     glDeleteTextures(1, &tDp); glDeleteTextures(1, &tRes); glDeleteTextures(1, &tRay); glDeleteTextures(1, &tRay2); glDeleteTextures(NB, tBl); glDeleteTextures(1, &tOut);
@@ -393,7 +399,7 @@ void init(const Opts& o) {
   fboShadow = fbo(0, tShadow); fboWater = fbo(tWater);
   glGenBuffers(1, &ubo); glBindBuffer(GL_UNIFORM_BUFFER, ubo); glBufferData(GL_UNIFORM_BUFFER, 240, nullptr, GL_DYNAMIC_DRAW);
   glGenBuffers(1, &uboS); glBindBuffer(GL_UNIFORM_BUFFER, uboS); glBufferData(GL_UNIFORM_BUFFER, 240, nullptr, GL_DYNAMIC_DRAW);
-  glGenQueries(2, timeQ);
+  glGenQueries(NQ, timeQ);
 
   pTerrain = prog("solid", "", { S_G, S_B, S_SOLID_VS }, { S_G, S_B, S_SOLID_FS });
   pSolidSh = prog("solid shadow", "", { S_G, S_B, S_SOLID_VS }, { S_EMPTYFS });
@@ -579,8 +585,20 @@ static void render() {
   { int cr = (int)std::floor((cz - OZ) / CELLW); cr = cr < 0 ? 0 : cr > CELLS - 1 ? CELLS - 1 : cr; int n = 0; rowOrd[n++] = (uint8_t)cr; for (int d = 1; d < CELLS; d++) { if (cr - d >= 0) rowOrd[n++] = uint8_t(cr - d); if (cr + d < CELLS) rowOrd[n++] = uint8_t(cr + d); } }
 
   // GPU time of the previous frame, where it is ready
-  { const int prev = timeQi ^ 1; if (timeQused[prev]) { GLint ok = 0; glGetQueryObjectiv(timeQ[prev], GL_QUERY_RESULT_AVAILABLE, &ok); if (ok) { GLuint64 ns = 0; glGetQueryObjectui64v(timeQ[prev], GL_QUERY_RESULT, &ns); const double ms = ns / 1e6; GPUMS = ms; if (dynT > 0 && ms > 0 && ms < 1e3) { dynG += ms; dynGN++; } } } }
-  glBeginQuery(GL_TIME_ELAPSED, timeQ[timeQi]);
+  // GPU times of earlier frames that are ready (queries finish in order, so stop at the first one that is not)
+  while (qCount > 0) {
+    GLint ok = 0; glGetQueryObjectiv(timeQ[qHead], GL_QUERY_RESULT_AVAILABLE, &ok); if (!ok) break;
+    GLuint64 ns = 0; glGetQueryObjectui64v(timeQ[qHead], GL_QUERY_RESULT, &ns);
+    const double ms = ns / 1e6; const bool cur = qGen[qHead] == resGen, bf = qBench[qHead];
+    qHead = (qHead + 1) % NQ; qCount--;
+    if (ms > 0 && ms < 1e3) {
+      GPUMS = ms;
+      if (cur && dynT > 0) { dynG += ms; dynGN++; }
+      if (bf && bench) logGpu.push_back((float)ms);
+    }
+  }
+  qOn = qCount < NQ;   // all slots busy (GPU far behind): this frame goes untimed rather than reusing a busy query
+  if (qOn) { const int q = (qHead + qCount) % NQ; qGen[q] = resGen; qBench[q] = isFlying && bench; glBeginQuery(GL_TIME_ELAPSED, timeQ[q]); }
 
   glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDepthMask(GL_TRUE);
   // animated water texture + mips
@@ -644,7 +662,7 @@ static void render() {
   bindTex(6, GL_TEXTURE_2D, tRes, sClamp); bindTex(7, GL_TEXTURE_2D, tRay2, sClamp); bindTex(8, GL_TEXTURE_2D, tBl[0], sClamp);
   glBindFramebuffer(GL_FRAMEBUFFER, fOut); glViewport(0, 0, W, H); glUseProgram(pPost); fullscreen();
   bindTex(9, GL_TEXTURE_2D, 0, 0);
-  glEndQuery(GL_TIME_ELAPSED); timeQused[timeQi] = true; timeQi ^= 1;
+  if (qOn) { glEndQuery(GL_TIME_ELAPSED); qCount++; }
 }
 
 void present(unsigned target) {
@@ -660,7 +678,6 @@ void readPixels(std::vector<uint8_t>& rgba, int& w, int& h) {
 }
 
 // ---------------------------------------------------------------- scripted flight + benchmark (dev.js)
-static bool isFlying = false, bench = false; static std::vector<float> logFrame, logGpu;
 static void flyStop() { isFlying = bench = false; dynT = 0; }
 static void report() {
   auto st = [](std::vector<float> a, const char* name) {
@@ -668,7 +685,7 @@ static void report() {
     std::sort(a.begin(), a.end()); double sum = 0; for (float v : a) sum += v;
     printf("%s  avg %.2f  p99 %.2f  max %.2f ms\n", name, sum / a.size(), a[std::min(a.size() - 1, (size_t)(a.size() * 0.99))], a.back());
   };
-  printf("Fly-through %dx%d, %zu frames\n", W, H, logFrame.size()); st(logFrame, "frame"); st(logGpu, "GPU  "); fflush(stdout);
+  printf("Fly-through %dx%d, %zu frames (%zu GPU readings)\n", W, H, logFrame.size(), logGpu.size()); st(logFrame, "frame"); st(logGpu, "GPU  "); fflush(stdout);
 }
 void fly(bool b) {
   if (isFlying) { flyStop(); return; }
@@ -701,7 +718,7 @@ void frame(double dtr, const Input& in, bool menu) {
   TIME += dt;
   if (isFlying) {
     FLT += std::min(dtr / 1000, 0.1); flyAt();
-    if (bench) { logFrame.push_back((float)dtr); if (GPUMS > 0) logGpu.push_back((float)GPUMS); }
+    if (bench) logFrame.push_back((float)dtr);
     if (FLT >= FLYT) { if (bench) report(); flyStop(); }
     VX = VY = VZ = 0; lkx = lky = l2x = l2y = 0;
   } else {
